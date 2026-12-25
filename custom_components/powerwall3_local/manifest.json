@@ -15,5 +15,5 @@
   "requirements": [
     "pypowerwall>=0.21.0,<0.22"
   ],
-  "version": "0.2.1"
+  "version": "0.2.2"
 }

@@ -225,3 +225,39 @@ async def test_string_groups(hass: HomeAssistant, freezer) -> None:
         assert hass.states.get("sensor.zuhause_pv_power") is not None
 
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_energy_is_saved_while_polling(hass: HomeAssistant, hass_storage, freezer) -> None:
+    """Polling faster than the save delay must not postpone saving forever."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DIN,
+        data={CONF_CONNECTION_TYPE: CONNECTION_WIFI, CONF_HOST: "192.168.91.1",
+              CONF_GW_PASSWORD: "ABCDEFGHIJ", CONF_RSA_KEY_PATH: ""},
+    )
+    entry.add_to_hass(hass)
+    freezer.move_to("2026-10-22T10:00:00+00:00")
+    loop_time = hass.loop.time()
+    with patch("custom_components.powerwall3_local.api.pypowerwall.Powerwall", return_value=make_pw()):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        coordinator = entry.runtime_data
+        with patch.object(coordinator._store, "async_delay_save", wraps=coordinator._store.async_delay_save) as save:
+            for step in range(1, 19):  # 3 minutes
+                freezer.tick(timedelta(seconds=10))
+                with patch.object(hass.loop, "time", return_value=loop_time + step * 10):
+                    await coordinator.async_refresh()
+        assert 2 <= save.call_count <= 3
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_library_error_during_setup_is_retried(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DIN,
+        data={CONF_CONNECTION_TYPE: CONNECTION_WIFI, CONF_HOST: "192.168.91.1",
+              CONF_GW_PASSWORD: "ABCDEFGHIJ", CONF_RSA_KEY_PATH: ""},
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.powerwall3_local.api.pypowerwall.Powerwall", side_effect=OSError("no route")):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY

@@ -52,6 +52,7 @@ class Powerwall3Coordinator(DataUpdateCoordinator[PowerwallData]):
         self.client = client
         self.info = info
         self.energy: dict[str, EnergyAccumulator] = {}
+        self._next_save = 0.0
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.energy"
         )
@@ -89,5 +90,11 @@ class Powerwall3Coordinator(DataUpdateCoordinator[PowerwallData]):
             self._accumulator(name).update(now, string.power)
         self._accumulator(TOTAL_KEY).update(now, data.pv_power)
 
-        self._store.async_delay_save(self._energy_data_to_save, STORAGE_SAVE_DELAY)
+        # Every call to async_delay_save pushes a pending write further back.
+        # Polling faster than the delay would therefore postpone it forever
+        # and a crash would lose everything since the last clean shutdown.
+        loop_time = self.hass.loop.time()
+        if loop_time >= self._next_save:
+            self._next_save = loop_time + STORAGE_SAVE_DELAY + 1
+            self._store.async_delay_save(self._energy_data_to_save, STORAGE_SAVE_DELAY)
         return data

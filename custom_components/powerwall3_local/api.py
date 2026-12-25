@@ -87,7 +87,20 @@ class PowerwallClient:
 
     def connect(self) -> None:
         """Create the pypowerwall instance (connects in the constructor)."""
-        pw = pypowerwall.Powerwall(
+        try:
+            pw = self._create()
+        except Exception as err:  # noqa: BLE001 - pypowerwall raises broadly
+            raise PowerwallConnectionError(
+                f"Unable to connect to Powerwall at {self._host}: {err}"
+            ) from err
+        if pw.client is None:
+            raise PowerwallConnectionError(
+                f"Unable to connect to Powerwall at {self._host}"
+            )
+        self._pw = pw
+
+    def _create(self) -> pypowerwall.Powerwall:
+        return pypowerwall.Powerwall(
             host=self._host,
             password="",
             email="nobody@nowhere.com",
@@ -100,35 +113,41 @@ class PowerwallClient:
             rsa_key_path=self._rsa_key_path,
             failover=False,  # never fall back to Tesla cloud modes
         )
-        if pw.client is None:
-            raise PowerwallConnectionError(
-                f"Unable to connect to Powerwall at {self._host}"
-            )
-        self._pw = pw
 
     def _ensure_connected(self) -> pypowerwall.Powerwall:
         if self._pw is None:
             self.connect()
-        elif self._pw.client is None and not self._pw.connect():
+        elif self._pw.client is None and not self._reconnect():
             raise PowerwallConnectionError(
                 f"Unable to reconnect to Powerwall at {self._host}"
             )
         assert self._pw is not None
         return self._pw
 
+    def _reconnect(self) -> bool:
+        try:
+            return bool(self._pw.connect())
+        except Exception as err:  # noqa: BLE001 - pypowerwall raises broadly
+            _LOGGER.debug("Reconnect failed: %s", err)
+            self._pw = None  # start over with a fresh instance
+            return False
+
     # -- data -------------------------------------------------------------
 
     def get_info(self) -> PowerwallInfo:
         """Return static device info (DIN, firmware, site name)."""
         pw = self._ensure_connected()
-        din = pw.din()
+        try:
+            din, version, site_name = pw.din(), pw.version(), pw.site_name()
+        except Exception as err:  # noqa: BLE001 - pypowerwall raises broadly
+            self._pw = None
+            raise PowerwallConnectionError(f"Reading device info failed: {err}") from err
         if not din:
             raise PowerwallConnectionError("Powerwall returned no DIN")
-        version = pw.version()
         return PowerwallInfo(
             din=str(din),
             version=str(version) if version else None,
-            site_name=pw.site_name(),
+            site_name=site_name,
         )
 
     def fetch(self) -> PowerwallData:
